@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Slip Maker</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px "Segoe UI", Arial, sans-serif; color: #000; background: #eee; }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 8px 12px; background: #fff; border-bottom: 1px solid #999; }
+  .bar label { display: flex; align-items: center; gap: 4px; }
+  .bar input[type=number] { width: 56px; }
+  .bar button.on { background: #000; color: #fff; }
+  #text { width: 320px; height: 52px; font: inherit; }
+  main { display: flex; flex-wrap: wrap; gap: 24px; padding: 16px; align-items: flex-start; }
+  h3 { margin: 0 0 6px; font-size: 13px; }
+
+  #editor, .slip { display: grid; font-family: "Noto Sans", "Nirmala UI", "Segoe UI", Arial, sans-serif; }
+  #editor { background: #fff; user-select: none; }
+  #editor input { width: 100%; height: 100%; border: 0; background: #eee; text-align: center; font-size: 11px; padding: 0; }
+  .cell { display: flex; align-items: center; overflow: hidden; border: 1px solid #000; margin: 0 -1px -1px 0; background: #fff; color: #000; }
+  .cell > div { width: 100%; min-width: 0; padding: .3mm 1mm; white-space: pre-wrap; line-height: 1.25; }
+  #editor .cell { cursor: cell; }
+  #editor .cell.sel { background: #ccc; }
+
+  #preview { width: 105mm; height: 148mm; }
+  #page { width: 210mm; height: 296mm; display: grid; background: #fff; transform: scale(.5); transform-origin: 0 0; }
+
+  @page { size: A4; margin: 0; }
+  @media print {
+    body { background: #fff; }
+    .noprint { display: none !important; }
+    main { display: block; padding: 0; }
+    #preview { width: auto; height: auto; }
+    #page { transform: none; }
+  }
+</style>
+</head>
+<body>
+
+<div class="bar noprint">
+  <label>Saved <select id="defs"></select></label>
+  <label>Name <input id="name" size="28"></label>
+  <button id="save">Save</button>
+  <button id="new">New</button>
+  <button id="del">Delete</button>
+  <button id="print">Print</button>
+  <button id="export">Export JSON</button>
+  <button id="import">Import JSON</button>
+  <input type="file" id="importFile" accept=".json,application/json" hidden>
+</div>
+
+<div class="bar noprint">
+  <label>Rows <input type="number" id="rows" min="1" max="30"></label>
+  <label>Columns <input type="number" id="cols" min="1" max="30"></label>
+  <label>Slips per page <input type="number" id="perPage" min="1" max="60"></label>
+  <label>Slips across <input type="number" id="pageCols" min="1" max="10"></label>
+  <label>Margin mm <input type="number" id="margin" min="0" max="50"></label>
+  <label>Gap mm <input type="number" id="gap" min="0" max="50"></label>
+</div>
+
+<div class="bar noprint">
+  <button id="merge">Merge</button>
+  <button id="unmerge">Unmerge</button>
+  <span>
+    <button data-align="left">Left</button><button data-align="center">Center</button><button data-align="right">Right</button><button data-align="topleft">Top left corner</button>
+  </span>
+  <label><input type="checkbox" id="bold"> Bold</label>
+  <label>Max font pt <input type="number" id="size" min="3" max="72" step="0.5"></label>
+  <label>Text <textarea id="text" placeholder="Select a cell, then type. Leave empty for a fill-in blank."></textarea></label>
+</div>
+
+<main>
+  <div class="noprint">
+    <h3>Slip layout (actual size) &mdash; drag to select cells; numbers on the edges are relative column widths / row heights</h3>
+    <div id="editor"></div>
+  </div>
+  <div>
+    <h3 class="noprint">A4 preview</h3>
+    <div id="preview"><div id="page"></div></div>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const KEY = 'slipDefs', PAGE_W = 210, PAGE_H = 296, HEAD_W = 12, HEAD_H = 6;
+const DEFAULTS = { text: '', align: 'topleft', bold: false, size: 9, rs: 1, cs: 1 };
+const k = (r, c) => r + ',' + c;
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const clone = o => JSON.parse(JSON.stringify(o));
+
+function blank() {
+  return { id: uid(), name: 'Untitled', rows: 6, cols: 4, colW: [1, 1, 1, 1], rowH: [1, 1, 1, 1, 1, 1],
+    perPage: 4, pageCols: 1, margin: 10, gap: 0, cells: {} };
+}
+
+function sample() {
+  const d = { ...blank(), name: 'Trimming Process Report', rows: 8, colW: [1, 1, 1, 3], rowH: [1.2, 1, 1.3, 1, 1, 1, .6, 1.2] };
+  d.cells['0,0'] = { text: 'Trimming Process Report\nट्रिमिंग प्रक्रिया रिपोर्ट', bold: true, size: 11, cs: 4 };
+  [['Date\nदिनांक', 'Time\nसमय'], ['Lot Code\nलॉट कोड', 'Part Name\nपार्ट का नाम'], ['Operator\nऑपरेटर', 'Station\nस्टेशन'],
+   ['OK - Qty\nस्वीकृत मात्रा', 'Rej - Qty\nअस्वीकृत मात्रा'], ['Done By\nकार्य करने वाला', 'Authorised By\nअधिकृत करने वाला']]
+    .forEach(([a, b], i) => { d.cells[k(i + 1, 0)] = { text: a }; d.cells[k(i + 1, 2)] = { text: b }; });
+  d.cells['6,0'] = { text: 'Remarks / टिप्पणियाँ', align: 'left', cs: 4 };
+  d.cells['7,0'] = { cs: 4 };
+  return d;
+}
+
+let defs = [];
+try { defs = JSON.parse(localStorage.getItem(KEY)) || []; } catch { defs = []; }
+let def = defs[0] ? clone(defs[0]) : sample();
+let sel = null, dragFrom = null;
+
+// Visible (non-covered) cells in reading order, with defaults applied.
+function cellList() {
+  const out = [], covered = new Set();
+  for (let r = 0; r < def.rows; r++) for (let c = 0; c < def.cols; c++) {
+    if (covered.has(k(r, c))) continue;
+    const d = { r, c, ...DEFAULTS, ...def.cells[k(r, c)] };
+    for (let i = 0; i < d.rs; i++) for (let j = 0; j < d.cs; j++) covered.add(k(r + i, c + j));
+    out.push(d);
+  }
+  return out;
+}
+
+const inSel = d => sel && d.r >= sel.r1 && d.r <= sel.r2 && d.c >= sel.c1 && d.c <= sel.c2;
+const store = (r, c) => def.cells[k(r, c)] ??= {};
+
+// Grow a rectangle until it fully contains every merged cell it touches.
+function expand(s) {
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const d of cellList()) {
+      const r2 = d.r + d.rs - 1, c2 = d.c + d.cs - 1;
+      if (d.r > s.r2 || r2 < s.r1 || d.c > s.c2 || c2 < s.c1) continue;
+      if (d.r < s.r1 || r2 > s.r2 || d.c < s.c1 || c2 > s.c2) {
+        s = { r1: Math.min(s.r1, d.r), c1: Math.min(s.c1, d.c), r2: Math.max(s.r2, r2), c2: Math.max(s.c2, c2) };
+        changed = true;
+      }
+    }
+  }
+  return s;
+}
+
+function cellEl(d, offset) {
+  const el = document.createElement('div'), t = document.createElement('div');
+  el.className = 'cell';
+  el.style.gridColumn = `${d.c + 1 + offset} / span ${d.cs}`;
+  el.style.gridRow = `${d.r + 1 + offset} / span ${d.rs}`;
+  t.textContent = d.text;
+  t.style.textAlign = d.align === 'topleft' ? 'left' : d.align;
+  if (d.align === 'topleft') el.style.alignItems = 'flex-start';
+  t.style.fontWeight = d.bold ? 'bold' : 'normal';
+  el.append(t);
+  return el;
+}
+
+// Shrink text from its max size until it fits the cell.
+function fit(el, max) {
+  const t = el.firstChild;
+  let s = max;
+  t.style.fontSize = s + 'pt';
+  while (s > 3 && (t.offsetHeight > el.clientHeight || t.scrollWidth > t.clientWidth)) {
+    s -= 0.5;
+    t.style.fontSize = s + 'pt';
+  }
+  return s;
+}
+
+function render() {
+  const pageRows = Math.ceil(def.perPage / def.pageCols);
+  const w = (PAGE_W - 2 * def.margin - (def.pageCols - 1) * def.gap) / def.pageCols;
+  const h = (PAGE_H - 2 * def.margin - (pageRows - 1) * def.gap) / pageRows;
+  const colT = def.colW.map(v => `minmax(0,${v}fr)`).join(' ');
+  const rowT = def.rowH.map(v => `minmax(0,${v}fr)`).join(' ');
+  const cells = cellList();
+
+  const ed = $('editor');
+  ed.replaceChildren();
+  ed.style.width = w + HEAD_W + 'mm';
+  ed.style.height = h + HEAD_H + 'mm';
+  ed.style.gridTemplateColumns = `${HEAD_W}mm ${colT}`;
+  ed.style.gridTemplateRows = `${HEAD_H}mm ${rowT}`;
+  const header = (arr, i, isCol) => {
+    const inp = document.createElement('input');
+    inp.type = 'number'; inp.min = 0.1; inp.step = 0.1; inp.value = arr[i];
+    inp.title = isCol ? 'Relative column width' : 'Relative row height';
+    inp.style.gridColumn = isCol ? i + 2 : 1;
+    inp.style.gridRow = isCol ? 1 : i + 2;
+    inp.onchange = () => { arr[i] = Math.max(0.1, +inp.value || 1); render(); };
+    ed.append(inp);
+  };
+  def.colW.forEach((_, i) => header(def.colW, i, true));
+  def.rowH.forEach((_, i) => header(def.rowH, i, false));
+
+  const sizes = {};
+  for (const d of cells) {
+    const el = cellEl(d, 1);
+    el.dataset.r = d.r; el.dataset.c = d.c;
+    ed.append(el);
+    sizes[k(d.r, d.c)] = fit(el, d.size);
+  }
+
+  const page = $('page');
+  page.replaceChildren();
+  page.style.padding = def.margin + 'mm';
+  page.style.gap = def.gap + 'mm';
+  page.style.gridTemplateColumns = `repeat(${def.pageCols}, minmax(0,1fr))`;
+  page.style.gridTemplateRows = `repeat(${pageRows}, minmax(0,1fr))`;
+  for (let i = 0; i < def.perPage; i++) {
+    const slip = document.createElement('div');
+    slip.className = 'slip';
+    slip.style.gridTemplateColumns = colT;
+    slip.style.gridTemplateRows = rowT;
+    for (const d of cells) {
+      const el = cellEl(d, 0);
+      el.firstChild.style.fontSize = sizes[k(d.r, d.c)] + 'pt';
+      slip.append(el);
+    }
+    page.append(slip);
+  }
+  paintSel();
+}
+
+function paintSel() {
+  for (const el of $('editor').querySelectorAll('.cell'))
+    el.classList.toggle('sel', inSel({ r: +el.dataset.r, c: +el.dataset.c }));
+}
+
+function syncProps() {
+  const d = sel ? { ...DEFAULTS, ...def.cells[k(sel.r1, sel.c1)] } : DEFAULTS;
+  $('text').value = d.text;
+  $('bold').checked = d.bold;
+  $('size').value = d.size;
+  for (const b of document.querySelectorAll('[data-align]')) b.classList.toggle('on', !!sel && b.dataset.align === d.align);
+}
+
+function setSel(a, b) {
+  sel = expand({ r1: Math.min(a.r, b.r), c1: Math.min(a.c, b.c), r2: Math.max(a.r, b.r), c2: Math.max(a.c, b.c) });
+  paintSel();
+  syncProps();
+}
+
+function syncControls() {
+  const list = $('defs');
+  list.replaceChildren();
+  if (!defs.some(d => d.id === def.id)) list.append(new Option('(unsaved)', ''));
+  for (const d of defs) list.append(new Option(d.name, d.id));
+  list.value = defs.some(d => d.id === def.id) ? def.id : '';
+  $('name').value = def.name;
+  for (const id of ['rows', 'cols', 'perPage', 'pageCols', 'margin', 'gap']) $(id).value = def[id];
+  syncProps();
+}
+
+function load(d) { def = d; sel = null; syncControls(); render(); }
+function persist() { localStorage.setItem(KEY, JSON.stringify(defs)); }
+
+function resizeGrid(rows, cols) {
+  def.rows = rows; def.cols = cols;
+  def.rowH = Array.from({ length: rows }, (_, i) => def.rowH[i] || 1);
+  def.colW = Array.from({ length: cols }, (_, i) => def.colW[i] || 1);
+  for (const key of Object.keys(def.cells)) {
+    const [r, c] = key.split(',').map(Number), cell = def.cells[key];
+    if (r >= rows || c >= cols) { delete def.cells[key]; continue; }
+    cell.rs = Math.min(cell.rs || 1, rows - r);
+    cell.cs = Math.min(cell.cs || 1, cols - c);
+  }
+  sel = null;
+}
+
+const clamp = (el, lo, hi) => Math.min(hi, Math.max(lo, Math.round(+el.value) || lo));
+
+// --- definitions ---
+$('save').onclick = () => {
+  def.name = $('name').value.trim() || 'Untitled';
+  const i = defs.findIndex(d => d.id === def.id);
+  if (i >= 0) defs[i] = clone(def); else defs.push(clone(def));
+  persist();
+  syncControls();
+};
+$('new').onclick = () => load(blank());
+$('del').onclick = () => {
+  if (!defs.some(d => d.id === def.id) || !confirm(`Delete "${def.name}"?`)) return;
+  defs = defs.filter(d => d.id !== def.id);
+  persist();
+  load(defs[0] ? clone(defs[0]) : blank());
+};
+$('defs').onchange = e => { const d = defs.find(d => d.id === e.target.value); if (d) load(clone(d)); };
+$('print').onclick = () => window.print();
+
+// --- export / import ---
+function fromJson(o) {
+  if (!o || typeof o !== 'object' || !o.cells || typeof o.cells !== 'object') throw new Error('Not a slip definition');
+  const num = (v, lo, hi, d) => v != null && Number.isFinite(+v) ? Math.min(hi, Math.max(lo, +v)) : d;
+  const int = (v, lo, hi, d) => Math.round(num(v, lo, hi, d));
+  const b = blank();
+  const d = { id: b.id, name: String(o.name || 'Untitled').slice(0, 100),
+    rows: int(o.rows, 1, 30, b.rows), cols: int(o.cols, 1, 30, b.cols),
+    perPage: int(o.perPage, 1, 60, b.perPage), margin: int(o.margin, 0, 50, b.margin), gap: int(o.gap, 0, 50, b.gap), cells: {} };
+  d.pageCols = Math.min(d.perPage, int(o.pageCols, 1, 10, b.pageCols));
+  d.rowH = Array.from({ length: d.rows }, (_, i) => num(o.rowH?.[i], 0.1, 100, 1));
+  d.colW = Array.from({ length: d.cols }, (_, i) => num(o.colW?.[i], 0.1, 100, 1));
+  for (const [key, src] of Object.entries(o.cells)) {
+    const m = /^(\d+),(\d+)$/.exec(key);
+    if (!m || !src || typeof src !== 'object' || +m[1] >= d.rows || +m[2] >= d.cols) continue;
+    const cell = {};
+    if (typeof src.text === 'string') cell.text = src.text;
+    if (['left', 'center', 'right', 'topleft'].includes(src.align)) cell.align = src.align;
+    if (typeof src.bold === 'boolean') cell.bold = src.bold;
+    if (src.size != null) cell.size = num(src.size, 3, 72, DEFAULTS.size);
+    cell.rs = int(src.rs, 1, d.rows - m[1], 1);
+    cell.cs = int(src.cs, 1, d.cols - m[2], 1);
+    d.cells[k(+m[1], +m[2])] = cell;
+  }
+  return d;
+}
+$('export').onclick = () => {
+  const { id, ...data } = def;
+  data.name = $('name').value.trim() || 'Untitled';
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  a.download = (data.name.replace(/[^\w\- ]+/g, '').trim() || 'slip') + '.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+$('import').onclick = () => $('importFile').click();
+$('importFile').onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try { load(fromJson(JSON.parse(await file.text()))); }
+  catch (err) { alert('Could not import: ' + err.message); }
+};
+
+// --- grid / page settings ---
+$('rows').onchange = $('cols').onchange = () => {
+  resizeGrid(clamp($('rows'), 1, 30), clamp($('cols'), 1, 30));
+  syncControls(); render();
+};
+$('perPage').onchange = $('pageCols').onchange = $('margin').onchange = $('gap').onchange = () => {
+  def.perPage = clamp($('perPage'), 1, 60);
+  def.pageCols = Math.min(def.perPage, clamp($('pageCols'), 1, 10));
+  def.margin = clamp($('margin'), 0, 50);
+  def.gap = clamp($('gap'), 0, 50);
+  syncControls(); render();
+};
+
+// --- selection ---
+const point = e => { const el = e.target.closest('.cell'); return el && { r: +el.dataset.r, c: +el.dataset.c }; };
+$('editor').onmousedown = e => {
+  const p = point(e);
+  if (!p) return;
+  e.preventDefault();
+  dragFrom = e.shiftKey && sel ? { r: sel.r1, c: sel.c1 } : p;
+  setSel(dragFrom, p);
+};
+$('editor').onmouseover = e => { const p = dragFrom && point(e); if (p) setSel(dragFrom, p); };
+window.onmouseup = () => { if (dragFrom) { dragFrom = null; $('text').focus(); } };
+
+// --- cell tools ---
+$('merge').onclick = () => {
+  if (!sel) return;
+  const inside = cellList().filter(inSel);
+  if (inside.length < 2) return;
+  const first = def.cells[k(sel.r1, sel.c1)] || {};
+  const text = inside.map(d => d.text).filter(Boolean).join('\n');
+  for (const d of inside) delete def.cells[k(d.r, d.c)];
+  def.cells[k(sel.r1, sel.c1)] = { ...first, text, rs: sel.r2 - sel.r1 + 1, cs: sel.c2 - sel.c1 + 1 };
+  syncProps(); render();
+};
+$('unmerge').onclick = () => {
+  if (!sel) return;
+  for (const d of cellList().filter(inSel)) if (d.rs > 1 || d.cs > 1) Object.assign(store(d.r, d.c), { rs: 1, cs: 1 });
+  render();
+};
+const applyStyle = patch => {
+  if (!sel) return;
+  for (const d of cellList().filter(inSel)) Object.assign(store(d.r, d.c), patch);
+  syncProps(); render();
+};
+for (const b of document.querySelectorAll('[data-align]')) b.onclick = () => applyStyle({ align: b.dataset.align });
+$('bold').onchange = e => applyStyle({ bold: e.target.checked });
+$('size').onchange = e => applyStyle({ size: Math.min(72, Math.max(3, +e.target.value || DEFAULTS.size)) });
+$('text').oninput = e => {
+  if (!sel) return;
+  store(sel.r1, sel.c1).text = e.target.value;
+  render();
+};
+
+syncControls();
+render();
+</script>
+</body>
+</html>
