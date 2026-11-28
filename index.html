@@ -310,7 +310,10 @@ $('del').onclick = () => {
   persist();
   load(defs[0] ? clone(defs[0]) : blank());
 };
-$('print').onclick = () => window.print();
+$('print').onclick = () => {
+  document.title = $('name').value.trim() || 'Untitled';
+  window.print();
+};
 
 // --- export / import ---
 function fromJson(o) {
