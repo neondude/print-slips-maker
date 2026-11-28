@@ -5,7 +5,13 @@
 <title>Slip Maker</title>
 <style>
   * { box-sizing: border-box; }
-  body { margin: 0; font: 13px "Segoe UI", Arial, sans-serif; color: #000; background: #eee; }
+  body { margin: 0; font: 13px "Segoe UI", Arial, sans-serif; color: #000; background: #eee; display: flex; }
+  #side { flex: none; width: 220px; height: 100vh; position: sticky; top: 0; overflow: auto; padding: 8px; background: #fff; border-right: 1px solid #999; }
+  #side .tools { display: flex; gap: 4px; margin-bottom: 8px; }
+  #defs button { display: block; width: 100%; padding: 4px 6px; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #defs button:hover { background: #eee; }
+  #defs button.on { background: #000; color: #fff; }
+  #work { flex: 1; min-width: 0; }
   .bar { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 8px 12px; background: #fff; border-bottom: 1px solid #999; }
   .bar label { display: flex; align-items: center; gap: 4px; }
   .bar input[type=number] { width: 56px; }
@@ -27,7 +33,7 @@
 
   @page { size: A4; margin: 0; }
   @media print {
-    body { background: #fff; }
+    body { background: #fff; display: block; }
     .noprint { display: none !important; }
     main { display: block; padding: 0; }
     #preview { width: auto; height: auto; }
@@ -37,12 +43,20 @@
 </head>
 <body>
 
+<aside id="side" class="noprint">
+  <h3>Slips</h3>
+  <div class="tools">
+    <button id="new">New</button>
+    <button id="dup">Duplicate</button>
+    <button id="del">Delete</button>
+  </div>
+  <div id="defs"></div>
+</aside>
+
+<div id="work">
 <div class="bar noprint">
-  <label>Saved <select id="defs"></select></label>
   <label>Name <input id="name" size="28"></label>
   <button id="save">Save</button>
-  <button id="new">New</button>
-  <button id="del">Delete</button>
   <button id="print">Print</button>
   <button id="export">Export JSON</button>
   <button id="import">Import JSON</button>
@@ -79,6 +93,7 @@
     <div id="preview"><div id="page"></div></div>
   </div>
 </main>
+</div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -242,9 +257,15 @@ function setSel(a, b) {
 function syncControls() {
   const list = $('defs');
   list.replaceChildren();
-  if (!defs.some(d => d.id === def.id)) list.append(new Option('(unsaved)', ''));
-  for (const d of defs) list.append(new Option(d.name, d.id));
-  list.value = defs.some(d => d.id === def.id) ? def.id : '';
+  const item = (label, id) => {
+    const b = document.createElement('button');
+    b.textContent = b.title = label;
+    b.classList.toggle('on', id === def.id);
+    b.onclick = () => { const d = defs.find(d => d.id === id); if (d) load(clone(d)); };
+    list.append(b);
+  };
+  if (!defs.some(d => d.id === def.id)) item(def.name + ' (unsaved)', def.id);
+  for (const d of defs) item(d.name, d.id);
   $('name').value = def.name;
   for (const id of ['rows', 'cols', 'perPage', 'pageCols', 'margin', 'gap']) $(id).value = def[id];
   syncProps();
@@ -277,13 +298,18 @@ $('save').onclick = () => {
   syncControls();
 };
 $('new').onclick = () => load(blank());
+$('dup').onclick = () => {
+  const copy = { ...clone(def), id: uid(), name: ($('name').value.trim() || 'Untitled') + ' copy' };
+  defs.push(copy);
+  persist();
+  load(clone(copy));
+};
 $('del').onclick = () => {
   if (!defs.some(d => d.id === def.id) || !confirm(`Delete "${def.name}"?`)) return;
   defs = defs.filter(d => d.id !== def.id);
   persist();
   load(defs[0] ? clone(defs[0]) : blank());
 };
-$('defs').onchange = e => { const d = defs.find(d => d.id === e.target.value); if (d) load(clone(d)); };
 $('print').onclick = () => window.print();
 
 // --- export / import ---
